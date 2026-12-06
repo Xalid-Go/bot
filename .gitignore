@@ -12,4 +12,5 @@ data/
 *.db-wal
 *.sqlite
 *.log
+*.zip
 .DS_Store

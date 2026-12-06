@@ -25,6 +25,7 @@ _SECRET_LEAK_RE = re.compile(
     re.IGNORECASE,
 )
 _CYRILLIC_RE = re.compile(r"[а-яА-ЯёЁ]")
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 
 
 @dataclass(frozen=True)
@@ -66,8 +67,8 @@ def sanitize_reply(raw_text: str, require_cyrillic: bool = False) -> Optional[st
     if _SECRET_LEAK_RE.search(cleaned):
         return None
 
-    # Reject pure-English hallucinations when replying to a Russian message
-    if require_cyrillic and not _CYRILLIC_RE.search(cleaned):
+    # Reject pure-English hallucinations or accidental CJK characters when replying in Russian
+    if require_cyrillic and (not _CYRILLIC_RE.search(cleaned) or _CJK_RE.search(cleaned)):
         return None
 
     # Keep Telegram replies punchy (guard against runaway generation)

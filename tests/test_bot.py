@@ -31,11 +31,13 @@ def _make_config(db_path: str, owner_id: int = 1001, debounce_seconds: float = 0
             "adriana": "sk-test-adriana-key-00000000000000",
             "ddbb": "sk-test-ddbb-key-1111111111111111",
             "mike": "sk-test-mike-key-2222222222222222",
+            "xaiid": "sk-test-ddbb-key-1111111111111111",
         },
         model_cascades={
             "adriana": ["model-a", "model-b"],
             "ddbb": ["model-a", "model-b"],
             "mike": ["model-a", "model-b"],
+            "xaiid": ["model-a", "model-b"],
         },
     )
 
@@ -127,6 +129,7 @@ def test_sanitize_reply_filters_leaks_and_tags() -> None:
     assert sanitize_reply("мой ключ sk-FakeTestKey1234567890abcdef123456") is None
     assert sanitize_reply("токен 1234567890:AAFakeBotTokenForSanitizerUnitTest123") is None
     assert sanitize_reply("Hello there!", require_cyrillic=True) is None
+    assert sanitize_reply("передаёт в 总部", require_cyrillic=True) is None
     assert sanitize_reply("Hello there!", require_cyrillic=False) == "Hello there!"
 
 
@@ -546,6 +549,87 @@ def test_owner_dm_prompt_model_say_status_and_wipe(tmp_path: Path) -> None:
             )
             assert store.get_history("mike") == []
             assert store.get_kv("custom_prompts") is None
+            await bot.close()
+
+    asyncio.run(_run())
+    store.close()
+
+
+def test_xaiid77_key_fallback_mixed_prompt_and_unbound_owner_guard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from bot.config import load_config
+
+    monkeypatch.setenv("BOT_TOKEN", "123456:TEST")
+    monkeypatch.setenv("DATA_ENCRYPTION_KEY", "unit-test-encryption-key-material")
+    monkeypatch.setenv("KEY_ADRIANA", "sk-key-adriana")
+    monkeypatch.setenv("KEY_DDBB", "sk-key-ddbb-shared")
+    monkeypatch.setenv("KEY_MIKE", "sk-key-mike")
+    monkeypatch.delenv("KEY_XAIID", raising=False)
+    monkeypatch.delenv("OWNER_ID", raising=False)
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "xaiid.db"))
+    monkeypatch.setenv("DEBOUNCE_SECONDS", "0")
+
+    cfg = load_config()
+    assert cfg.api_keys["xaiid"] == "sk-key-ddbb-shared"
+    assert cfg.resolve_target("@xaiid77").slug == "xaiid"
+
+    store = EncryptedStore(cfg.db_path, cfg.data_encryption_key, cfg.max_history_messages)
+    tg_calls: List[Tuple[str, Dict[str, Any]]] = []
+    llm_auths: List[str] = []
+
+    def tg_handler(request: httpx.Request) -> httpx.Response:
+        method = request.url.path.rsplit("/", 1)[-1]
+        payload = json.loads(request.content.decode("utf-8"))
+        tg_calls.append((method, payload))
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": 808}})
+
+    def llm_handler(request: httpx.Request) -> httpx.Response:
+        llm_auths.append(request.headers.get("Authorization", ""))
+        return httpx.Response(200, json={"choices": [{"message": {"content": "Ты милая, но чайник шпионит за нами"}}]})
+
+    async def _run() -> None:
+        async with (
+            httpx.AsyncClient(transport=httpx.MockTransport(tg_handler)) as tg_http,
+            httpx.AsyncClient(transport=httpx.MockTransport(llm_handler)) as llm_http,
+        ):
+            llm = CrowLLMClient(cfg.crowllm_base_url, http_client=llm_http)
+            bot = TelegramBusinessBot(cfg, store, llm, http_client=tg_http)
+
+            # Even with owner_id=None and owner having NO username, sender_id != chat_id must NOT trigger AI reply
+            await bot.process_update(
+                {
+                    "business_message": {
+                        "business_connection_id": "bc_x",
+                        "message_id": 1,
+                        "chat": {"id": 5005, "type": "private", "username": "xaiid77"},
+                        "from": {"id": 9999},
+                        "text": "Моё ручное сообщение",
+                    }
+                }
+            )
+            assert llm_auths == []
+            assert store.get_history("xaiid")[-1]["content"] == "Моё ручное сообщение"
+
+            # Incoming from @xaiid77 triggers reply using KEY_DDBB fallback
+            await bot.process_update(
+                {
+                    "business_message": {
+                        "business_connection_id": "bc_x",
+                        "message_id": 2,
+                        "chat": {"id": 5005, "type": "private", "username": "xaiid77"},
+                        "from": {"id": 5005, "username": "xaiid77"},
+                        "text": "че делаешь?",
+                    }
+                }
+            )
+            assert llm_auths == ["Bearer sk-key-ddbb-shared"]
+            assert any(
+                m == "sendMessage"
+                and p.get("business_connection_id") == "bc_x"
+                and p["chat_id"] == 5005
+                for m, p in tg_calls
+            )
             await bot.close()
 
     asyncio.run(_run())

@@ -17,6 +17,8 @@ logger = logging.getLogger("rabok.tg")
 
 _CYRILLIC_RE = re.compile(r"[а-яА-ЯёЁ]")
 _LATIN_RE = re.compile(r"[a-zA-Z]")
+_TARGETS_PIPE = "adriana|ddbb|mike|xaiid"
+_TARGETS_HINT = "adriana, ddbb, mike или xaiid"
 
 
 @dataclass
@@ -229,12 +231,11 @@ class TelegramBusinessBot:
 
         notify_chat_id = conn.get("user_chat_id") or int(user_id)
         if is_enabled and can_reply:
+            targets_bullets = "\n".join(f"• {p.display_name}" for p in TARGET_PROFILES)
             await self.send_dm(
                 notify_chat_id,
-                "✅ Telegram Business подключён! Работаю строго с белым списком:\n"
-                "• @MyloveAdrianaLima_Player\n"
-                "• @ddbbkkkk\n"
-                "• @whymikedevil\n\n"
+                f"✅ Telegram Business подключён! Работаю строго с белым списком:\n"
+                f"{targets_bullets}\n\n"
                 "Команды управления: /status, /help",
             )
         elif is_enabled and not can_reply:
@@ -267,7 +268,10 @@ class TelegramBusinessBot:
         sender_username = (sender.get("username") or "").lstrip("@").lower()
 
         # Case A: Outgoing message from the business account owner
-        if owner_id is not None and int(sender_id) == owner_id:
+        is_from_owner = (
+            owner_id is not None and int(sender_id) == owner_id
+        ) or (int(sender_id) != int(chat_id))
+        if is_from_owner:
             if self._consume_sent_id(int(chat_id), message_id):
                 return
             profile = self.config.profiles_by_username.get(chat_username)
@@ -481,13 +485,14 @@ class TelegramBusinessBot:
             )
 
     def _format_help(self) -> str:
+        targets = ", ".join(f"{p.slug} ({p.display_name})" for p in TARGET_PROFILES)
         return (
             "🤖 Панель управления ботом (только для тебя)\n"
-            "Собеседники: adriana (@MyloveAdrianaLima_Player), ddbb (@ddbbkkkk), mike (@whymikedevil)\n\n"
+            f"Собеседники: {targets}\n\n"
             "• /status — статус Business, памяти, моделей и пауз\n"
-            "• /pause <adriana|ddbb|mike|all> — поставить на паузу\n"
-            "• /resume <adriana|ddbb|mike|all> — снять с паузы\n"
-            "• /clear <adriana|ddbb|mike|all> — очистить память диалога\n"
+            f"• /pause <{_TARGETS_PIPE}|all> — поставить на паузу\n"
+            f"• /resume <{_TARGETS_PIPE}|all> — снять с паузы\n"
+            f"• /clear <{_TARGETS_PIPE}|all> — очистить память диалога\n"
             "• /wipe — стереть вообще всё из базы + VACUUM\n"
             "• /prompt <target> — показать промпт\n"
             "• /prompt <target> <текст|reset> — заменить или сбросить промпт\n"
@@ -534,12 +539,12 @@ class TelegramBusinessBot:
             else:
                 paused.clear()
             self._set_paused_set(paused)
-            await self.send_dm(chat_id, "⏸ Все 3 чата на паузе." if pause else "▶️ Все чаты снова активны.")
+            await self.send_dm(chat_id, "⏸ Все чаты на паузе." if pause else "▶️ Все чаты снова активны.")
             return
 
         profile = self.config.resolve_target(token)
         if not profile:
-            await self.send_dm(chat_id, "Укажи цель: adriana, ddbb, mike или all")
+            await self.send_dm(chat_id, f"Укажи цель: {_TARGETS_HINT} или all")
             return
         if pause:
             paused.add(profile.slug)
@@ -554,22 +559,22 @@ class TelegramBusinessBot:
         token = raw_target.strip().lower()
         if token == "all":
             total = sum(self.store.clear_history(p.slug) for p in TARGET_PROFILES)
-            await self.send_dm(chat_id, f"🧹 Память очищена для всех 3 чатов (удалено записей: {total}).")
+            await self.send_dm(chat_id, f"🧹 Память очищена для всех чатов (удалено записей: {total}).")
             return
         profile = self.config.resolve_target(token)
         if not profile:
-            await self.send_dm(chat_id, "Укажи кого очистить: /clear adriana | ddbb | mike | all")
+            await self.send_dm(chat_id, f"Укажи кого очистить: /clear {_TARGETS_PIPE} | all")
             return
         removed = self.store.clear_history(profile.slug)
         await self.send_dm(chat_id, f"🧹 Память для {profile.display_name} очищена ({removed} записей).")
 
     async def _cmd_prompt(self, chat_id: int, parts: List[str]) -> None:
         if len(parts) < 2:
-            await self.send_dm(chat_id, "Формат: /prompt <adriana|ddbb|mike> [новый текст|reset]")
+            await self.send_dm(chat_id, f"Формат: /prompt <{_TARGETS_PIPE}> [новый текст|reset]")
             return
         profile = self.config.resolve_target(parts[1])
         if not profile:
-            await self.send_dm(chat_id, "Неизвестная цель. Используй: adriana, ddbb или mike")
+            await self.send_dm(chat_id, f"Неизвестная цель. Используй: {_TARGETS_HINT}")
             return
         if len(parts) == 2:
             current = self._get_effective_prompt(profile)
@@ -590,11 +595,11 @@ class TelegramBusinessBot:
 
     async def _cmd_rule(self, chat_id: int, parts: List[str]) -> None:
         if len(parts) < 2:
-            await self.send_dm(chat_id, "Формат: /rule <adriana|ddbb|mike> <указание|clear>")
+            await self.send_dm(chat_id, f"Формат: /rule <{_TARGETS_PIPE}> <указание|clear>")
             return
         profile = self.config.resolve_target(parts[1])
         if not profile:
-            await self.send_dm(chat_id, "Неизвестная цель. Используй: adriana, ddbb или mike")
+            await self.send_dm(chat_id, f"Неизвестная цель. Используй: {_TARGETS_HINT}")
             return
 
         custom_rules = self.store.get_kv("custom_rules", default={}) or {}
@@ -622,11 +627,11 @@ class TelegramBusinessBot:
 
     async def _cmd_model(self, chat_id: int, parts: List[str]) -> None:
         if len(parts) < 2:
-            await self.send_dm(chat_id, "Формат: /model <adriana|ddbb|mike> <model_id|reset>")
+            await self.send_dm(chat_id, f"Формат: /model <{_TARGETS_PIPE}> <model_id|reset>")
             return
         profile = self.config.resolve_target(parts[1])
         if not profile:
-            await self.send_dm(chat_id, "Неизвестная цель. Используй: adriana, ddbb или mike")
+            await self.send_dm(chat_id, f"Неизвестная цель. Используй: {_TARGETS_HINT}")
             return
         if len(parts) == 2:
             models = self._get_effective_models(profile)
@@ -650,11 +655,11 @@ class TelegramBusinessBot:
 
     async def _cmd_say(self, chat_id: int, parts: List[str]) -> None:
         if len(parts) < 3 or not parts[2].strip():
-            await self.send_dm(chat_id, "Формат: /say <adriana|ddbb|mike> <текст>")
+            await self.send_dm(chat_id, f"Формат: /say <{_TARGETS_PIPE}> <текст>")
             return
         profile = self.config.resolve_target(parts[1])
         if not profile:
-            await self.send_dm(chat_id, "Неизвестная цель. Используй: adriana, ddbb или mike")
+            await self.send_dm(chat_id, f"Неизвестная цель. Используй: {_TARGETS_HINT}")
             return
 
         known_chats = self.store.get_kv("known_chats", default={}) or {}
